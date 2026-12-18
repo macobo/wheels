@@ -1,0 +1,70 @@
+name: check
+
+# Installs all three pins from the published release, the way consumers do.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            container: python:3.15-slim
+          - os: ubuntu-24.04-arm
+            container: python:3.15-slim
+          - os: macos-latest
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      FIND_LINKS: https://github.com/${{ github.repository }}/releases/expanded_assets/cp315
+    steps:
+      - if: runner.os == 'macOS'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+      - run: |
+          pip install uv
+          uv venv --python 3.15
+          uv pip install -v --only-binary :all: --find-links "$FIND_LINKS" \
+            h5py==3.16.0 nutpie==0.16.11 numcodecs==0.17.1 2>&1 | tee install.log
+          # Fail if any of the three came from somewhere other than the release.
+          for pkg in h5py nutpie numcodecs; do
+            grep -m1 -E "github.com/.*/releases/download/cp315/$pkg-[^ ]*-cp315-" install.log
+          done
+      - run: |
+          cat > smoke.py <<'EOF'
+          import io
+          import h5py, numcodecs, numpy as np, nutpie
+          from nutpie.compiled_pyfunc import from_pyfunc
+
+          x = np.arange(100_000, dtype="f8")
+
+          with h5py.File(io.BytesIO(), "w") as f:
+              f.create_dataset("x", data=x, compression="gzip")
+              assert (f["x"][:] == x).all()
+
+          for codec in (numcodecs.Blosc("zstd"), numcodecs.Zstd(), numcodecs.LZ4()):
+              assert (np.frombuffer(codec.decode(codec.encode(x))) == x).all()
+
+          # Standard normal in 3 dimensions.
+          model = from_pyfunc(
+              3,
+              lambda: lambda x: (-0.5 * float(x @ x), -x),
+              lambda seed1, seed2, chain: lambda x: {"x": x},
+              [np.dtype("float64")], [(3,)], ["x"],
+          )
+          draws = nutpie.sample(model, draws=500, tune=300, chains=2, seed=1, progress_bar=False)
+          assert abs(float(draws.posterior["x"].std()) - 1) < 0.2
+
+          print(h5py.version.info)
+          print("numcodecs", numcodecs.__version__, "nutpie", nutpie.__version__)
+          EOF
+          .venv/bin/python smoke.py

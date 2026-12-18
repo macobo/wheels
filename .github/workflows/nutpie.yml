@@ -1,0 +1,90 @@
+name: nutpie
+
+# The test job installs h5py and numcodecs from the release: run those workflows first.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Upstream ref to build
+        default: v0.16.11
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: pymc-devs/nutpie
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          args: --release --out dist --interpreter 3.15 --zig
+          manylinux: auto
+          before-script-linux: |
+            dnf install -y clang-libs clang || sudo apt install llvm-dev libclang-dev clang
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheel-${{ matrix.os }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  test:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            container: python:3.15-slim
+          - os: ubuntu-24.04-arm
+            container: python:3.15-slim
+          - os: macos-latest
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      FIND_LINKS: https://github.com/${{ github.repository }}/releases/expanded_assets/cp315
+    steps:
+      - if: runner.os == 'macOS'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wheel-${{ matrix.os }}
+          path: dist
+      - run: |
+          pip install uv
+          uv venv --python 3.15
+          uv pip install --only-binary :all: --find-links "$FIND_LINKS" dist/*.whl
+          .venv/bin/python -c "import nutpie; print(nutpie.__version__)"
+
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release view cp315 || gh release create cp315 --title "CPython 3.15 wheels" --notes "See the README."
+          gh release upload cp315 dist/*.whl --clobber

@@ -19,7 +19,7 @@ wheels and uploads them to the `cp315` release, replacing files of the same name
 ```sh
 gh workflow run h5py.yml        # add -f ref=<tag or commit> to build another ref
 gh workflow run numcodecs.yml
-gh workflow run nutpie.yml      # after the other two: its test installs them
+gh workflow run nutpie.yml      # after numcodecs: its test installs that wheel
 gh workflow run check.yml       # installs all three from the release and runs a smoke test
 ```
 

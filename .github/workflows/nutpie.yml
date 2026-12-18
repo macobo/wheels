@@ -1,6 +1,6 @@
 name: nutpie
 
-# The test job installs h5py and numcodecs from the release: run those workflows first.
+# The test job installs numcodecs from the release: run that workflow first.
 on:
   workflow_dispatch:
     inputs:
